@@ -9,7 +9,7 @@ TEST = ['elec2', 'weather', 'outdoor', 'rialto', 'covtype', 'airlines', 'insects
 REG = ['R0', 'R1', 'R2']
 SEEDS = [1, 2, 3]
 NAIVE = ['NB', 'HT', 'HAT', 'EFDT', 'ARF', 'SRP', 'LB', 'KNN', 'SAMkNN', 'DWM']
-ARF_STRAT = ['oracle', 'st', 'fn', 'fnw', 'esdfm', 'defer', 'dfm']
+ARF_STRAT = ['immediate', 'st', 'fn', 'fnw', 'esdfm', 'defer', 'dfm']
 
 
 def main_jobs(datasets=TEST, regimes=REG, seeds=SEEDS, delay_kw=None, tag=''):

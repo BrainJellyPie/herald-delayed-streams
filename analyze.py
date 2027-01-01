@@ -1,11 +1,11 @@
-"""Aggregate the test grid: tables (tables.txt) and figure data (experiment_data.npy).
+"""Aggregate the main comparison, the ablation, and the wrapper study: tables (tables.txt) and arrays (results.npy).
 Usage: python analyze.py <results_dir>"""
-import os, sys, json, glob, collections
+import os, sys, json
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from stats_util import avg_ranks, friedman, nemenyi_cd, wilcoxon_greater, holm, wtl, boot_ci
+from stats_util import avg_ranks, friedman, nemenyi_cd, wilcoxon_greater, holm, wtl
 from runner import load, metrics
-from delays import make_delays, scale_M
+from delays import make_delays
 from pools import pool_dh
 
 RD = sys.argv[1] if len(sys.argv) > 1 else 'results/test'
@@ -49,7 +49,7 @@ def add_pools(S, rd, regimes=REG, datasets=TEST, seeds=SEEDS):
         for reg in regimes:
             for s in seeds:
                 pools = [('Pool{ARF,KNN}', ['ARF', 'KNN']), ('Pool{ARF,SAMkNN,AMF}', ['ARF', 'SAMkNN', 'AMF'])]
-                if s == 1:   # plug-in controls: every plug-in learner pooled with kNN (seed 1 only)
+                if s == 1:   # wrapper study: every learner pooled with kNN (seed 1)
                     pools += [(f'Pool{{{L},KNN}}', [L, 'KNN']) for L in ('NB', 'HT', 'SRP', 'LB', 'SAMkNN', 'AMF')]
                 for name, mem in pools:
                     key = f'{ds}|{reg}|{s}|{name}'
@@ -158,7 +158,7 @@ def ablation_lines(S):
 
 
 def plugin_lines(S):
-    out = ['== plug-in (seed 1): naive learner L vs Pool{L,KNN} (matched naive control) vs HERALD[L]']
+    out = ['== wrapper study (seed 1): learner L, Pool{L,KNN}, and HERALD[L]']
     data = {}
     for L in PLUG:
         hn = 'HERALD' if L == 'ARF' else f'HERALD[{L}]'
@@ -190,7 +190,7 @@ def plugin_lines(S):
 
 
 def bestof_lines(S):
-    """(C) per cell, seed 1: best learner wrapped by HERALD vs best naive learner and vs best ARF delay strategy"""
+    """per task, seed 1: best learner wrapped by HERALD vs best naive learner and vs best ARF delay strategy"""
     naive = ['ARF', 'NB', 'HT', 'HAT', 'EFDT', 'SRP', 'LB', 'KNN', 'SAMkNN', 'DWM', 'AMF']
     strat = ['ARF-st', 'ARF-fn', 'ARF-fnc', 'ARF-fnw', 'ARF-esdfm', 'ARF-defer', 'ARF-dfm', 'ARF-MLLS']
     herald = ['HERALD'] + [f'HERALD[{L}]' for L in PLUG if L != 'ARF']
@@ -203,7 +203,7 @@ def bestof_lines(S):
                 continue
             rows.append(((ds, reg), max(h), max(nv), max(st) if st else np.nan,
                          herald[int(np.argmax(h))], naive[int(np.argmax(nv))]))
-    out = ['== (C) best-of per cell (seed 1): best HERALD[learner] vs best naive learner vs best ARF delay strategy']
+    out = ['== best learner per task (seed 1): best HERALD[learner] vs best naive learner vs best ARF delay strategy']
     if not rows:
         return out, {}
     H = np.array([r[1] for r in rows]); N = np.array([r[2] for r in rows]); Sx = np.array([r[3] for r in rows])
@@ -232,10 +232,10 @@ def main():
             L, d = main_stats(S, 'acc', regs, f'{tag} {rt}', ours=ours, extra=extra)
             out += L + ['']
             data[f'{ours}_main_acc_{"_".join(regs)}'] = d
-    L, d = main_stats(S, 'acc', REG, 'SUPPLEMENTARY incl. collapsed adaptations', extra=BASE_SUPP)
+    L, d = main_stats(S, 'acc', REG, 'with the further adaptations', extra=BASE_SUPP)
     out += L + ['']
     data['main_acc_supp'] = d
-    meths = [OURS, 'ARF-oracle'] + BASE + BASE_SUPP
+    meths = [OURS, 'ARF-immediate'] + BASE + BASE_SUPP
     L, cells, M = per_cell_lines(S, meths)
     out += ['== per-cell accuracy (seed mean)'] + L
     data['per_cell'] = dict(cells=cells, methods=meths, M=M)
@@ -243,7 +243,7 @@ def main():
     L, d = plugin_lines(S); out += [''] + L; data['plugin'] = d
     L, d = bestof_lines(S); out += [''] + L; data['bestof'] = d
     open(os.path.join(RD, 'tables.txt'), 'w').write('\n'.join(out) + '\n')
-    np.save(os.path.join(RD, 'experiment_data_main.npy'), data, allow_pickle=True)
+    np.save(os.path.join(RD, 'results.npy'), data, allow_pickle=True)
     print('\n'.join(out[:70]))
 
 

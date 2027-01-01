@@ -1,4 +1,4 @@
-"""Development streams (synthetic MOA generators) used for method design. Usage: python make_dev.py <out_dir>"""
+"""Synthetic streams (MOA generators) for the choice of the hyperparameters. Usage: python make_dev.py <out_dir>"""
 import sys, os, numpy as np
 from capymoa.stream.drift import DriftStream, AbruptDrift, GradualDrift
 import capymoa.stream.generator as G

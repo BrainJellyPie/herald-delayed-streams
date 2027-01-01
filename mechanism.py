@@ -1,11 +1,11 @@
 """Mechanism analyses from saved HERALD runs (seed 1): release rate/precision, effective delay by class speed,
 survival-estimate error, and the class-composition bias of the revealed part of the recent birth window.
 Usage: python mechanism.py <results_dir>"""
-import os, sys, json
+import os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from runner import load
-from delays import make_delays, SurvivalTracker
+from delays import make_delays
 
 RD = sys.argv[1] if len(sys.argv) > 1 else 'results/test'
 TEST = ['elec2', 'weather', 'outdoor', 'rialto', 'covtype', 'airlines', 'insects_abrupt', 'insects_incremental',
@@ -25,7 +25,7 @@ def true_S(D, y, K, edges):
 
 def window_bias(D, y, K, M, n_chk=60, info=None):
     """TV distance between the class mix of revealed recent births and of all recent births, raw and IPW-corrected
-    with the TRUE revelation probabilities F_y(a) (oracle weights; HERALD uses its online estimate).
+    with the TRUE revelation probabilities F_y(a) (reference; HERALD uses its online estimate).
     Window = last M births, the window HERALD's weighting uses."""
     T = len(y); A = np.arange(T) + D
     W = int(M)

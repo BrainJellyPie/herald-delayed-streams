@@ -7,15 +7,15 @@ for probabilistic stream classifiers under class-dependent label delays.
 
 | File | Purpose |
 |---|---|
-| `delays.py` | Delay regimes R0, R1, R2 and their variants, and the online competing-risks survival tracker |
-| `herald.py` | HERALD: censoring posterior, fresh expert, evidence-gated release, and IPW expert weighting |
-| `herald_config.py` | Hyperparameters used on all test streams |
-| `runner.py` | Prequential runner with delayed labels, stream learners, and the delay strategies used as baselines |
-| `pools.py` | Pools of stream learners combined by delayed Hedge |
-| `make_jobs.py`, `grid_run.py` | Job lists and the driver for the main comparison, ablation, wrapper study, sensitivity tests, and the loan stream |
-| `prep_data.py`, `prep_lendingclub.py`, `make_dev.py` | Conversion of the public streams, the Lending Club stream, and the synthetic development streams |
-| `analyze.py`, `stats_util.py`, `stream_level_tests.py`, `mechanism.py` | Aggregation, statistical tests, and the analysis of the components |
-| `build_figdata.py`, `plot_from_npy.py`, `figstyle.py`, `fig_method.py` | Figures |
+| `delays.py`, `delay_laws.py` | Delay regimes R0, R1, R2, further delay laws (feature-dependent, long-tailed, missing, and changing), and the online competing-risks survival tracker |
+| `herald.py`, `herald_config.py` | HERALD (censoring posterior, fresh expert, evidence-gated release, IPW expert weighting) and its hyperparameters |
+| `runner.py`, `pools.py` | Prequential evaluation with delayed labels, stream learners, delay strategies, and pools of learners |
+| `make_jobs.py`, `grid_run.py` | Main comparison with 18 methods |
+| `make_test_jobs.py`, `run_tests.py` | Ablation, early labels, thresholds, delay laws, wrapper study, and streams with natural delays |
+| `prep_data.py`, `prep_drives.py`, `prep_lendingclub.py`, `make_dev.py` | Conversion of the public streams, the hard drive streams, and the loan stream, and the synthetic development streams |
+| `analyze.py`, `stream_statistics.py`, `stats_util.py` | Tables and statistics of the main comparison |
+| `test_results.py`, `components.py`, `delay_changes.py`, `natural_streams.py`, `rare_metrics.py`, `mechanism.py` | Results of the further tests |
+| `cost.py` | Memory and throughput |
 
 ## Setup
 
@@ -25,28 +25,37 @@ pip install -r requirements.txt
 
 ## Data
 
-The nine test streams (Elec2, Weather, Covtype, Airlines, Outdoor, Rialto, and the three INSECTS streams) and the
-Lending Club loan data are publicly available from the sources cited in the paper. Convert them with
+All data streams are publicly available from the sources cited in the paper. Convert them with
 
 ```
 python prep_data.py <raw_dir> data/npz
+python prep_drives.py <folder with the daily records> data/npz
 python prep_lendingclub.py <lending_club_csv> data/npz/lendingclub.npz
 python make_dev.py data/dev
 ```
 
-The path of the converted streams can be set with the environment variable `HERALD_DATA` (default `data/npz`).
+The folder of the converted streams can be set with the environment variable `HERALD_DATA` (default `data/npz`).
 
 ## Experiments
+
+Main comparison:
 
 ```
 python make_jobs.py main jobs_main.json
 python grid_run.py jobs_main.json results/test 0 1
 python analyze.py results/test
-python mechanism.py results/test
-python build_figdata.py results/test
-python plot_from_npy.py results/test figs main,mech,sens,plug,real,cap
-python fig_method.py figs
+python stream_statistics.py results/test
 ```
 
-`make_jobs.py` also accepts `ablation`, `plugin`, `sweep`, `real`, and `extra`. The last two arguments of
-`grid_run.py` split a job list into parallel workers (worker index and number of workers).
+Ablation, sensitivity tests, wrapper study, and natural delays:
+
+```
+python make_test_jobs.py core jobs_core.json 1,2,3
+python run_tests.py jobs_core.json results/tests 0 1
+python test_results.py ablation 1,2,3
+python components.py
+```
+
+`make_test_jobs.py` also accepts `early`, `thresholds`, `laws`, `features`, `tails`, `changes`, `wrapper`, and `natural`.
+The tables are printed by `test_results.py`, `delay_changes.py`, and `natural_streams.py`. The last two arguments of
+`grid_run.py` and `run_tests.py` split a job list into parts (index of the part and number of parts).

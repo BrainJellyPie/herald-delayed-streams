@@ -1,8 +1,7 @@
-"""Pooling baselines computed from saved predictions of naive learners (no retraining):
+"""Pooling baselines computed from saved predictions of naive learners:
 Pool-DH{...}: delayed Hedge with 0/1 loss on the last M arrived labels (any birth time), eta=50, mixture vote.
 This is the standard way to pool learners when labels arrive late; it uses the same evidence a naive learner sees."""
-import os, numpy as np
-from delays import make_delays, scale_M
+import numpy as np
 
 
 def pool_dh(preds, y, D, K, M, eta=50.0):

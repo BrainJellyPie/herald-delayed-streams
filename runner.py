@@ -4,7 +4,7 @@ At time t the learner predicts y_t from x_t (no label of t is known), then the l
 t' = s + D_s equals t become available. A strategy decides what is used for training and when.
 
 Strategies (all share the same base learner and the same delay draws):
-  oracle  immediate labels (reference, not a baseline)
+  immediate  immediate labels (reference, not a baseline)
   naive   train each label when it arrives (records MLLS prior-corrected predictions too)
   herald  proposed: hazard-based early release of pending instances (censoring posterior, evidence gate)
   st      censoring-blind self-training with the same release/correction machinery (S ignored)
@@ -16,7 +16,7 @@ Strategies (all share the same base learner and the same delay draws):
 For the delayed-feedback family the 'no-event' class is the class with the longest estimated median delay
 (from the same survival tracker), which matches its original binary setting in the horizon regime R2.
 """
-import os, sys, time, json
+import os, sys, time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -133,7 +133,7 @@ def run(ds, regime, seed, learner='ARF', strategy='naive', hp=None, delay_kw=Non
         D, info = make_delays(y, K, regime, seed, X=X, **(delay_kw or {}))
     else:
         D, info = delays
-    if strategy == 'oracle':
+    if strategy == 'immediate':
         D = np.ones(T, dtype=np.int64)
     A = np.arange(T) + D                           # arrival time of the label of instance s
     order = np.argsort(A, kind='stable')
@@ -157,8 +157,7 @@ def run(ds, regime, seed, learner='ARF', strategy='naive', hp=None, delay_kw=Non
     refresh_ages = set(int(dc * 2 ** j) for j in range(0, 30) if dc * 2 ** j < a_max)
     S_end = trk.curves()
     lo_pend = 0
-    arr_count = np.zeros(K)                      # arrivals by class within a recent window (MLLS)
-    recent_arr = []
+    recent_arr = []                              # classes of the arrived labels (MLLS)
     null_cls = -1
     ev_window = hp.get('es_e', None)
     dfm_rates = None
@@ -182,7 +181,7 @@ def run(ds, regime, seed, learner='ARF', strategy='naive', hp=None, delay_kw=Non
         if strategy == 'naive':
             pred_alt[t] = int(np.argmax(p * mlls_ratio))   # MLLS label-shift corrected prediction
         pred[t] = int(np.argmax(pt))
-        if strategy == 'oracle':
+        if strategy == 'immediate':
             base.train(t, y[t]); continue
         # ---------------- delayed-feedback family: insert at birth ----------------
         if strategy in ('fn', 'fnw') and null_cls >= 0:
@@ -314,8 +313,6 @@ def run(ds, regime, seed, learner='ARF', strategy='naive', hp=None, delay_kw=Non
             s = idx[j]
             base.train(s, int(kst[j]), hp['w_rel'])
             released[s] = True; rel_label[s] = kst[j]; rel_time[s] = t
-    if strategy == 'naive':
-        pass
     out = dict(ds=ds, regime=regime, seed=seed, learner=learner, strategy=strategy, T=T, K=K,
                pred=pred, y=y, D=D, info={k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in info.items()},
                time=time.time() - t0, n_pred=base.n_pred, n_train=base.n_train, n_corr=n_corr)

@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from delays import SurvivalTracker, make_delays, scale_M
 from runner import Base, RiverBase, load, _due
 
-DEF = dict(W_mult=2.0, kn=10, dc=None, use_S=True, stack='ipw', eta=200.0, ipw_floor=0.1, release=True, tau=0.95, omega=0.5,
+DEF = dict(W_mult=1.0, kn=10, dc=None, use_S=True, stack='ipw', eta=50.0, ipw_floor=0.1, release=True, tau=0.95, omega=0.5,
            refresh=True, w_corr=1.0, l2=1e-2, fit_steps=8, lr=0.5, experts=('base', 'clp'), stack_W_mult=1.0,
            trk_tau_mult=10.0, trk_alpha=5.0, clp_S='est', release_P='poe')
 
@@ -63,7 +63,25 @@ class Stacker:
             self.w = np.clip(self.w, 0.0, 3.0)
 
 
-def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=None, delays=None, log=False):
+class StoredBase:
+    """Arrival expert whose posteriors at birth were computed before; training does not change them."""
+
+    def __init__(self, P):
+        self.P = P; self.n_pred = 0; self.n_train = 0
+
+    def proba(self, s):
+        return self.P[s]
+
+    def train(self, s, label, w=1.0):
+        return
+
+
+def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=None, delays=None, log=False,
+               base_P=None, trace=0, S_error=None, amax_mult=4.0, only_correct=False, wrong_share=0.0):
+    """base_P: stored posteriors (T, K) of the arrival expert. trace: record the state every `trace` blocks.
+    S_error: function (ages, S_at) -> survival used by HERALD in place of the estimate.
+    only_correct: early labels only where they agree with the true label. wrong_share: share of the early labels that are
+    replaced by a random wrong class. amax_mult: largest age of the tracker in units of M."""
     t_start = time.time()
     hp = dict(DEF, **(hp or {}))
     X, y = data if data is not None else load(ds)
@@ -79,7 +97,7 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
     W = int(hp['W_mult'] * M)
     Wst = int(hp['stack_W_mult'] * M)
     kn = hp['kn']
-    a_max = int(4 * M) + 10
+    a_max = int(amax_mult * M) + 10
     trk = SurvivalTracker(K, a_max, n_bins=40, tau=hp['trk_tau_mult'] * M, alpha=hp['trk_alpha'])
     S_end = trk.curves()
     if hp['clp_S'] == 'true':
@@ -88,19 +106,22 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
             return np.stack([1 - np.searchsorted(s, a, side='right') / max(len(s), 1) for s in srt], 1)
     else:
         def S_fun(a):
+            if S_error is not None:
+                return S_error(a, lambda aa: trk.S_at(aa, S_end))
             return trk.S_at(a, S_end)
+    rng_w = np.random.default_rng(1000 + seed)
+    TR = dict(t=[], S=[], est=[], est_plain=[], true_all=[], true_vis=[], w=[], n_rev=[], cov=[])
     use_base = 'base' in hp['experts']
     use_clp = 'clp' in hp['experts']
     lnames = learner.split('+') if use_base else []
-    bases = [(RiverBase if L == 'AMF' else Base)(L, X, y, K, seed) for L in lnames]
+    if base_P is not None:
+        bases = [StoredBase(base_P)] if use_base else []
+    else:
+        bases = [(RiverBase if L == 'AMF' else Base)(L, X, y, K, seed) for L in lnames]
     nb = len(bases)
-    mu = X[:1000].mean(0); sd = X[:1000].std(0) + 1e-9
-    Z = ((X - mu) / sd).astype(np.float32)
-    Z2 = (Z ** 2).sum(1)
-    causal = hp.get('causal_std', True)   # standardize with the inputs observed before each block
-    if causal:
-        csum = np.concatenate([np.zeros((1, X.shape[1])), np.cumsum(X, 0)])
-        csq = np.concatenate([np.zeros((1, X.shape[1])), np.cumsum(X ** 2, 0)])
+    # cumulative sums for the standardization with the inputs observed before each block
+    csum = np.concatenate([np.zeros((1, X.shape[1])), np.cumsum(X, 0)])
+    csq = np.concatenate([np.zeros((1, X.shape[1])), np.cumsum(X ** 2, 0)])
     nbr = np.zeros((T, kn), dtype=np.int64); nw = np.zeros((T, kn), dtype=np.float32)
     targ = np.zeros((T, K), dtype=np.float32)
     E = nb + int(use_clp)
@@ -119,6 +140,7 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
         return Pm / Pm.sum(1, keepdims=True)
     pred = np.zeros(T, dtype=np.int16)
     Pc = np.zeros((T, K), dtype=np.float32)
+    Pb_birth = np.zeros((T, K), dtype=np.float64) if nb else None
     pred_e = np.zeros((T, E), dtype=np.int16)
     released = np.zeros(T, dtype=bool); rel_label = np.full(T, -1, dtype=np.int16)
     rel_time = np.full(T, -1, dtype=np.int64)
@@ -131,13 +153,9 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
         t1 = min(T, t0 + dc)
         lo = max(0, t0 - W)
         if use_clp and t0 - lo >= kn:
-            if causal:
-                m_ = csum[t0] / t0; v_ = np.maximum(csq[t0] / t0 - m_ ** 2, 0); s_ = np.sqrt(v_) + 1e-9
-                Q = ((X[t0:t1] - m_) / s_).astype(np.float32); R = ((X[lo:t0] - m_) / s_).astype(np.float32)
-                d2 = (Q ** 2).sum(1)[:, None] - 2 * Q @ R.T + (R ** 2).sum(1)[None, :]
-            else:
-                Q = Z[t0:t1]; R = Z[lo:t0]
-                d2 = Z2[t0:t1, None] - 2 * Q @ R.T + Z2[None, lo:t0]
+            m_ = csum[t0] / t0; v_ = np.maximum(csq[t0] / t0 - m_ ** 2, 0); s_ = np.sqrt(v_) + 1e-9
+            Q = ((X[t0:t1] - m_) / s_).astype(np.float32); R = ((X[lo:t0] - m_) / s_).astype(np.float32)
+            d2 = (Q ** 2).sum(1)[:, None] - 2 * Q @ R.T + (R ** 2).sum(1)[None, :]
             ii = np.argpartition(d2, kn - 1, axis=1)[:, :kn]
             nbr[t0:t1] = ii + lo
             nw[t0:t1] = 1.0 / (np.sqrt(np.maximum(np.take_along_axis(d2, ii, 1), 0)) + 1e-3)
@@ -146,6 +164,8 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
             for bi, base in enumerate(bases):
                 pbase = base.proba(t)
                 Pb_base[bi, t] = pbase
+                if bi == 0:
+                    Pb_birth[t] = pbase
                 LPb[t, e] = _logp(pbase); pred_e[t, e] = int(np.argmax(pbase)); e += 1
             if use_clp:
                 if t - lo >= kn:
@@ -216,10 +236,12 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
                 jr = order[max(0, ptr - Wst):ptr]
                 if len(jr):
                     st.fit(LPb[jr].astype(np.float64), None, eyeK[y[jr]].astype(np.float64), hp['fit_steps'], hp['lr'])
-            elif hp['stack'] in ('ipw', 'ipw_off', 'arr_hedge'):
+            elif hp['stack'] in ('ipw', 'ipw_off', 'arr_hedge', 'ideal'):
                 # censoring-aware model weighting: inverse-probability-of-revelation weighted accuracy
                 if hp['stack'] == 'arr_hedge':
                     jr = order[max(0, ptr - Wst):ptr]; wts = np.ones(len(jr))
+                elif hp['stack'] == 'ideal':          # reference: accuracy on all recent births, with their true labels
+                    jr = jj; wts = np.ones(len(jr))
                 else:
                     jr = jj[rev]
                     if len(jr):
@@ -231,6 +253,13 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
                     corr = (LPb[jr].argmax(2) == y[jr][:, None]).astype(np.float64)
                     acc = (wts[:, None] * corr).sum(0) / wts.sum()
                     w = np.exp(hp['eta'] * (acc - acc.max())); wmix = w / w.sum()
+            if trace and (t0 // dc) % trace == 0 and hp['stack'] in ('ipw', 'ipw_off') and len(jr) >= 20:
+                hit = (LPb[jj].argmax(2) == y[jj][:, None]).astype(np.float64)
+                vis = np.isin(y[jj], np.unique(y[jr]))
+                TR['t'].append(t); TR['S'].append(S_end.astype(np.float32).copy())
+                TR['est'].append(acc.copy()); TR['est_plain'].append(corr.mean(0))
+                TR['true_all'].append(hit.mean(0)); TR['true_vis'].append(hit[vis].mean(0))
+                TR['w'].append(wmix.copy()); TR['n_rev'].append(len(jr)); TR['cov'].append(vis.mean())
             if log and t0 % (50 * dc) == 0:
                 W_log.append((t, wmix.copy() if not loglin else st.w.copy()))
         # evidence-gated release into the arrival learner
@@ -263,13 +292,18 @@ def run_herald(ds, regime, seed, learner='ARF', hp=None, delay_kw=None, data=Non
                 r = (qm - pk) / np.maximum(1 - pk, 1e-9)
                 ok = (qm >= hp['tau']) & (r >= hp['omega'])
                 for j in np.nonzero(ok)[0]:
-                    s = ii[j]
+                    s = ii[j]; lab = int(kst[j])
+                    if only_correct and lab != int(y[s]):
+                        continue
+                    if wrong_share > 0 and rng_w.random() < wrong_share:
+                        lab = int((lab + rng_w.integers(1, K)) % K)
                     for base in bases:
-                        base.train(s, int(kst[j]))
-                    released[s] = True; rel_label[s] = kst[j]; rel_time[s] = t
+                        base.train(s, lab)
+                    released[s] = True; rel_label[s] = lab; rel_time[s] = t
     out = dict(ds=ds, regime=regime, seed=seed, learner=learner, strategy='herald', T=T, K=K, pred=pred,
                pred_e=pred_e, y=y, D=D, released=released, rel_label=rel_label, rel_time=rel_time,
                n_corr=n_corr, time=time.time() - t_start, w=(st.w.copy() if loglin else wmix.copy()), W_log=W_log,
-               S_final=trk.curves(), edges=trk.edges, LPb=LPb if log else None, P=Pc,
+               S_final=trk.curves(), edges=trk.edges, trace={k: np.array(v) for k, v in TR.items()},
+               Pbase=Pb_birth, LPb=LPb if log else None, P=Pc,
                info={k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in info.items()})
     return out
